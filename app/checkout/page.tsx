@@ -59,12 +59,14 @@ function StripePaymentForm({
       toast.error(error.message ?? "Payment failed");
       setLoading(false);
     } else {
-      // Payment succeeded without redirect
-      await fetch(`/api/orders/${orderId}`, {
-        method: "PUT",
+      // Payment succeeded without redirect. The browser does NOT mark the order
+      // paid: the server retrieves the PaymentIntent from Stripe and checks the
+      // amount itself (the signed webhook does the same, whichever comes first).
+      await fetch("/api/stripe/confirm", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paymentStatus: "paid", status: "processing" }),
-      });
+        body: JSON.stringify({ orderId }),
+      }).catch(() => {});
       clearCart();
       router.push(`/order-confirmation?order=${orderId}&amount=${amount}`);
     }
@@ -131,6 +133,7 @@ export default function CheckoutPage() {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [orderNumber, setOrderNumber] = useState<string | null>(null);
+  const [serverTotal, setServerTotal] = useState<number | null>(null);
 
   const [address, setAddress] = useState<ShippingAddress>({
     firstName: "", lastName: "", address1: "", address2: "",
@@ -146,9 +149,10 @@ export default function CheckoutPage() {
 
   const sub = subtotal();
   const shipping = 0; // Free shipping on all orders
-  const tax = sub * 0.08;
   const discount = promo?.amount ?? 0;
-  const total = Math.max(0, sub - discount + shipping + tax);
+  // No sales tax is charged. The amount actually charged is the server total
+  // returned by POST /api/orders (serverTotal), never this client estimate.
+  const total = Math.max(0, sub - discount + shipping);
 
   async function applyPromo() {
     if (!promoInput.trim()) return;
@@ -230,7 +234,6 @@ export default function CheckoutPage() {
           shippingAddress: address,
           subtotal: sub,
           shipping,
-          tax,
           discountCode: promo?.code ?? null,
         }),
       });
@@ -239,16 +242,15 @@ export default function CheckoutPage() {
       if (!orderRes.ok) throw new Error(orderData.error ?? "Order creation failed");
 
       setOrderId(orderData.order.id);
+      setServerTotal(orderData.order.total);
       setOrderNumber(orderData.orderNumber);
 
       // 2. Create Stripe Payment Intent — use the server-computed total
       const piRes = await fetch("/api/stripe/payment-intent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: orderData.order.total,
-          metadata: { orderId: orderData.order.id, orderNumber: orderData.orderNumber },
-        }),
+        // Only the order id: the server computes the amount from the DB order.
+        body: JSON.stringify({ orderId: orderData.order.id }),
       });
 
       const piData = await piRes.json();
@@ -411,7 +413,7 @@ export default function CheckoutPage() {
               >
                 <StripePaymentForm
                   orderId={orderId!}
-                  amount={total}
+                  amount={serverTotal ?? total}
                   onBack={() => setStep("shipping")}
                 />
               </Elements>
@@ -508,11 +510,8 @@ export default function CheckoutPage() {
                   {shipping === 0 ? "FREE" : formatPrice(shipping)}
                 </span>
               </div>
-              <div className="flex justify-between text-sm text-gray-600">
-                <span>Tax (8%)</span><span>{formatPrice(tax)}</span>
-              </div>
               <div className="flex justify-between font-bold text-gray-900 text-lg border-t border-gray-100 pt-2">
-                <span>Total</span><span>{formatPrice(total)}</span>
+                <span>Total</span><span>{formatPrice(serverTotal ?? total)}</span>
               </div>
             </div>
 

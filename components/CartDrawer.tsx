@@ -99,7 +99,7 @@ export default function CartDrawer() {
               <span className="font-semibold text-gray-900">{formatPrice(total)}</span>
             </div>
             <div className="flex justify-between text-xs text-gray-400">
-              <span>Shipping & tax calculated at checkout</span>
+              <span>Free shipping · No sales tax added</span>
             </div>
             <Link
               href="/checkout"

@@ -1,17 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getReviewStats } from "@/lib/reviews";
+import { requireAdmin, isAdminRequest } from "@/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
 
+// Fields shoppers never need — they reveal the supplier and its product page.
+const SUPPLIER_FIELDS = ["supplier", "supplierUrl", "supplierId"] as const;
+function forPublic<T extends Record<string, unknown>>(p: T): T {
+  const copy: Record<string, unknown> = { ...p };
+  for (const k of SUPPLIER_FIELDS) delete copy[k];
+  return copy as T;
+}
+
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const admin = await isAdminRequest(req);
 
   const raw = await prisma.product.findUnique({ where: { id } });
-  if (!raw) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!raw || (!admin && !raw.active)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const rawRelated = await prisma.product.findMany({
     where: { category: raw.category, active: true, id: { not: id } },
@@ -41,13 +51,16 @@ export async function GET(
     reviewCount: stats[p.id]?.reviewCount ?? 0,
   }));
 
-  return NextResponse.json({ product, related });
+  if (admin) return NextResponse.json({ product, related });
+  return NextResponse.json({ product: forPublic(product), related: related.map(forPublic) });
 }
 
 export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { id } = await params;
   const body = await req.json();
 
@@ -73,6 +86,8 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = await requireAdmin(_req);
+  if (denied) return denied;
   const { id } = await params;
   await prisma.product.delete({ where: { id } });
   return NextResponse.json({ success: true });

@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { createCJOrder, getVariants, getCJOrderDetail, type ShippingAddress } from "@/lib/cj";
+import { requireAdmin } from "@/lib/admin-auth";
 
 /**
  * POST — create this order in CJ as an unpaid draft.
@@ -10,6 +11,8 @@ import { createCJOrder, getVariants, getCJOrderDetail, type ShippingAddress } fr
  * shipping the wrong size is worse than asking.
  */
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireAdmin(_req);
+  if (denied) return denied;
   const { id } = await params;
 
   const order = await prisma.order.findUnique({
@@ -101,6 +104,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
 /** GET — pull current CJ status and tracking number back into the shop. */
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireAdmin(_req);
+  if (denied) return denied;
   const { id } = await params;
 
   const order = await prisma.order.findUnique({ where: { id } });
