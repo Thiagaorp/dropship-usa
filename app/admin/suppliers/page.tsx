@@ -5,6 +5,28 @@ import { formatPrice } from "@/lib/utils";
 import { Search, Download, CheckCircle2 } from "lucide-react";
 import toast from "react-hot-toast";
 
+interface CjVariantPreview {
+  vid: string;
+  name: string;
+  sku: string;
+  usStock: number;
+  cnStock: number;
+  warehouse: "US" | "CN";
+  sellPrice: number;
+  suggestedPrice: number;
+  recommended: boolean;
+}
+
+interface CjPreview {
+  pid: string;
+  title: string;
+  description: string;
+  images: string[];
+  category: string;
+  variants: CjVariantPreview[];
+  usAvailable: boolean;
+}
+
 interface SupplierProduct {
   supplierId: string;
   title: string;
@@ -22,6 +44,65 @@ export default function AdminSuppliersPage() {
   const [loading, setLoading] = useState(false);
   const [imported, setImported] = useState<Set<string>>(new Set());
   const [markup, setMarkup] = useState("2.5");
+  const [cjRef, setCjRef] = useState("");
+  const [cjLoading, setCjLoading] = useState(false);
+  const [cjProduct, setCjProduct] = useState<CjPreview | null>(null);
+  const [cjCategory, setCjCategory] = useState("Other");
+  const [cjPicked, setCjPicked] = useState<Record<string, { on: boolean; price: string }>>({});
+
+  async function lookupCj(e: React.FormEvent) {
+    e.preventDefault();
+    setCjLoading(true);
+    setCjProduct(null);
+    const res = await fetch(`/api/suppliers/cj?ref=${encodeURIComponent(cjRef.trim())}`);
+    const data = await res.json();
+    setCjLoading(false);
+    if (!res.ok) {
+      toast.error(data.error ?? "CJ lookup failed");
+      return;
+    }
+    const product = data.product as CjPreview;
+    setCjProduct(product);
+    setCjCategory(product.category || "Other");
+    const usVariants = product.variants.filter((variant) => variant.recommended);
+    const preselected = new Set(
+      (usVariants.length > 0 && usVariants.length <= 20 ? usVariants : usVariants.slice(0, 1)).map((variant) => variant.vid),
+    );
+    const picked: Record<string, { on: boolean; price: string }> = {};
+    for (const variant of product.variants) {
+      picked[variant.vid] = {
+        on: preselected.has(variant.vid),
+        price: variant.suggestedPrice ? variant.suggestedPrice.toFixed(2) : "",
+      };
+    }
+    setCjPicked(picked);
+  }
+
+  async function importCj() {
+    if (!cjProduct) return;
+    const items = cjProduct.variants
+      .filter((variant) => cjPicked[variant.vid]?.on)
+      .map((variant) => ({ vid: variant.vid, price: parseFloat(cjPicked[variant.vid].price) }));
+    if (items.length === 0) {
+      toast.error("Select at least one variant");
+      return;
+    }
+    setCjLoading(true);
+    const res = await fetch("/api/suppliers/cj", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid: cjProduct.pid, category: cjCategory, items }),
+    });
+    const data = await res.json();
+    setCjLoading(false);
+    if (!res.ok) {
+      toast.error(data.error ?? "Import failed");
+      return;
+    }
+    const fresh = (data.products ?? []).filter((row: { already: boolean }) => !row.already).length;
+    const skipped = (data.products ?? []).length - fresh;
+    toast.success(`Imported ${fresh} product(s)${skipped ? `, ${skipped} already in the store` : ""}`);
+  }
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -51,8 +132,66 @@ export default function AdminSuppliersPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Import Products</h1>
-        <p className="text-gray-500 text-sm mt-1">Search CJ Dropshipping &amp; AliExpress products and add them to your store</p>
+        <p className="text-gray-500 text-sm mt-1">Search CJ Dropshipping or paste a CJ product ID / URL. US-warehouse variants are pre-selected.</p>
       </div>
+
+      <form onSubmit={lookupCj} className="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm space-y-4">
+        <div>
+          <h2 className="font-semibold text-gray-900">Import by CJ product ID or URL</h2>
+          <p className="text-xs text-gray-500 mt-1">US-warehouse variants are checked for you. China-only variants stay unchecked until you select them. Existing products are not repriced.</p>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <input value={cjRef} onChange={(e) => setCjRef(e.target.value)}
+            className="flex-1 border border-gray-200 rounded-xl px-4 py-2.5 text-sm outline-none focus:border-blue-500"
+            placeholder="CJ product URL or pid" />
+          <button type="submit" disabled={cjLoading}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50">
+            {cjLoading ? "Loading..." : "Look up"}
+          </button>
+        </div>
+        {cjProduct && (
+          <div className="space-y-3">
+            <div className="flex gap-3 items-start">
+              {cjProduct.images[0] && <img src={cjProduct.images[0]} alt="" className="w-16 h-16 object-cover rounded-lg" />}
+              <div>
+                <p className="font-medium text-gray-900">{cjProduct.title}</p>
+                <p className="text-xs text-gray-500">{cjProduct.usAvailable ? "US warehouse stock found" : "No US stock — importing ships from China"}</p>
+              </div>
+            </div>
+            <label className="text-sm text-gray-700 block">
+              Category
+              <select value={cjCategory} onChange={(e) => setCjCategory(e.target.value)}
+                className="mt-1 w-full border border-gray-200 rounded-xl px-3 py-2">
+                {["Watches", "Electronics", "Fashion", "Home", "Sports", "Beauty", "Toys", "Pet", "Wellness", "Car", "Outdoor", "Spiritual", "Other"].map((category) => (
+                  <option key={category}>{category}</option>
+                ))}
+              </select>
+            </label>
+            <div className="divide-y divide-gray-100 border border-gray-100 rounded-xl">
+              {cjProduct.variants.map((variant) => (
+                <label key={variant.vid} className="flex items-center gap-3 p-3 text-sm">
+                  <input type="checkbox" checked={cjPicked[variant.vid]?.on ?? false}
+                    onChange={(e) => setCjPicked((prev) => ({ ...prev, [variant.vid]: { ...prev[variant.vid], on: e.target.checked } }))} />
+                  <span className="flex-1">
+                    <span className="font-medium text-gray-900">{variant.name}</span>
+                    <span className={`ml-2 text-xs font-semibold ${variant.warehouse === "US" ? "text-green-700" : "text-amber-700"}`}>
+                      {variant.warehouse === "US" ? `US stock ${variant.usStock}` : "China only"}
+                    </span>
+                  </span>
+                  <span className="text-xs text-gray-400">cost ${variant.sellPrice.toFixed(2)}</span>
+                  <input type="number" step="0.01" min="0.01" value={cjPicked[variant.vid]?.price ?? ""}
+                    onChange={(e) => setCjPicked((prev) => ({ ...prev, [variant.vid]: { ...prev[variant.vid], price: e.target.value } }))}
+                    className="w-24 border border-gray-200 rounded-lg px-2 py-1" aria-label={`Price for ${variant.name}`} />
+                </label>
+              ))}
+            </div>
+            <button type="button" onClick={importCj} disabled={cjLoading}
+              className="bg-green-600 hover:bg-green-700 text-white px-5 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50">
+              Import selected
+            </button>
+          </div>
+        )}
+      </form>
 
       <form onSubmit={handleSearch} className="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
         <div className="flex flex-col sm:flex-row gap-3">

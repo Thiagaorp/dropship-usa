@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getReviewStats } from "@/lib/reviews";
 import { requireAdmin, isAdminRequest } from "@/lib/admin-auth";
+import { invalidarCatalogo } from "@/lib/cached";
 
 export const dynamic = "force-dynamic";
 
 // Fields shoppers never need — they reveal the supplier and its product page.
-const SUPPLIER_FIELDS = ["supplier", "supplierUrl", "supplierId"] as const;
+const SUPPLIER_FIELDS = [
+  "supplier", "supplierUrl", "supplierId",
+  "defaultVariantVid", "defaultVariantName", "warehouse",
+] as const;
 function forPublic<T extends Record<string, unknown>>(p: T): T {
   const copy: Record<string, unknown> = { ...p };
   for (const k of SUPPLIER_FIELDS) delete copy[k];
@@ -72,6 +76,7 @@ export async function PUT(
   delete data.updatedAt;
 
   const product = await prisma.product.update({ where: { id }, data });
+  await invalidarCatalogo();
 
   return NextResponse.json({
     product: {
@@ -90,5 +95,6 @@ export async function DELETE(
   if (denied) return denied;
   const { id } = await params;
   await prisma.product.delete({ where: { id } });
+  await invalidarCatalogo();
   return NextResponse.json({ success: true });
 }

@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/db";
-import { Resend } from "resend";
-import { createCJOrder, getVariants, type ShippingAddress } from "@/lib/cj";
+import { buildOwnerSaleEmail, formatAddress, ownerNotifyEmail } from "@/lib/email-content";
+import { sendStoreEmail } from "@/lib/email";
+import { cjAutoPayEnabled } from "@/lib/fulfillment-plan";
+import { fulfillAndSave, recordFulfillmentIssue } from "@/lib/fulfillment";
+import type { PlaceOutcome } from "@/lib/place-order";
 
 /**
  * Payment finalisation — the ONLY place that marks an order as paid.
@@ -12,6 +15,9 @@ import { createCJOrder, getVariants, type ShippingAddress } from "@/lib/cj";
  * Before flipping to "paid" (and before sending anything to CJ) it checks the
  * PaymentIntent is succeeded, belongs to this order, is in USD and that
  * amount_received equals the order total computed server-side from DB prices.
+ *
+ * CJ placement is idempotent: the first caller claims the order, later callers
+ * (webhook racing the confirm route) do not create a second CJ order.
  */
 
 export const STRIPE_API_VERSION = "2026-05-27.dahlia";
@@ -49,98 +55,84 @@ export type FinalizeResult =
   | { ok: true; alreadyPaid: boolean }
   | { ok: false; reason: string };
 
-type CJResult =
-  | { ok: true; supplierOrderId: string }
-  | { ok: false; reason: string };
-
-/**
- * Places the paid order in CJ as an unpaid draft so fulfilment is one click in
- * the CJ panel instead of retyping the address. Never throws: the customer has
- * already paid, so a CJ hiccup must not fail the webhook (Stripe would retry
- * and the order would be duplicated).
- */
-async function criarRascunhoCJ(order: {
+export type PaidOrder = {
   id: string;
   orderNumber: string;
+  total: number;
+  customerName: string;
+  customerEmail: string;
   shippingAddress: string;
-  items: { title: string; quantity: number; productId: string }[];
-}): Promise<CJResult> {
+  items: { title: string; quantity: number; price: number }[];
+};
+
+export type PaymentDeps = {
+  loadOrder: (id: string) => Promise<(PaidOrder & {
+    paymentIntentId: string | null;
+    paymentStatus: string;
+  }) | null>;
+  markReview: (id: string, paymentIntentId: string) => Promise<void>;
+  claimPaid: (id: string, paymentIntentId: string) => Promise<number>;
+  fulfill: (orderId: string) => Promise<PlaceOutcome>;
+  notify: (order: PaidOrder, outcome: PlaceOutcome) => Promise<void>;
+  recordIssue: (orderId: string, message: string) => Promise<void>;
+};
+
+const IN_PROGRESS = "em andamento";
+
+export async function notifyOwner(order: PaidOrder, outcome: PlaceOutcome): Promise<void> {
+  let address: Parameters<typeof formatAddress>[0] = {};
   try {
-    if (!process.env.CJ_API_KEY) return { ok: false, reason: "CJ_API_KEY não configurada" };
-
-    const address: ShippingAddress = JSON.parse(order.shippingAddress);
-    const products: { vid: string; quantity: number }[] = [];
-
-    for (const item of order.items) {
-      const product = await prisma.product.findUnique({ where: { id: item.productId } });
-      const pid = product?.supplierId;
-      if (!pid) return { ok: false, reason: `"${item.title}" não tem vínculo com o CJ` };
-
-      const variants = await getVariants(pid);
-      if (variants.length === 0) return { ok: false, reason: `"${item.title}" sem variação no CJ` };
-      if (variants.length > 1) {
-        return { ok: false, reason: `"${item.title}" tem ${variants.length} variações — escolha no painel do CJ` };
-      }
-      products.push({ vid: variants[0].vid, quantity: item.quantity });
-    }
-
-    const cj = await createCJOrder({
-      orderNumber: order.orderNumber,
-      address,
-      products,
-      remark: `ShopDirectUSA ${order.orderNumber}`,
-    });
-
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { supplierOrderId: cj.orderId, supplierStatus: "draft" },
-    });
-    return { ok: true, supplierOrderId: cj.orderId };
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    address = JSON.parse(order.shippingAddress);
+  } catch {
+    address = {};
   }
+  const email = buildOwnerSaleEmail({
+    orderNumber: order.orderNumber,
+    total: order.total,
+    customerName: order.customerName,
+    customerEmail: order.customerEmail,
+    items: order.items,
+    addressText: formatAddress(address),
+    records: outcome.records,
+    error: outcome.error,
+    chinaFallback: outcome.chinaFallback,
+    autoPay: cjAutoPayEnabled(),
+  });
+  const sent = await sendStoreEmail({
+    to: ownerNotifyEmail(),
+    subject: email.subject,
+    text: email.text,
+  });
+  if (!sent.ok) throw new Error(sent.reason);
 }
 
-async function notifyOwner(order: NonNullable<Awaited<ReturnType<typeof loadOrder>>>, cj: CJResult) {
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    const resend = new Resend(resendKey);
-    const addr: ShippingAddress = (() => {
-      try { return JSON.parse(order.shippingAddress); } catch { return {}; }
-    })();
-    const itemsList = order.items
-      .map((i) => `${i.quantity}x ${i.title} — $${i.price.toFixed(2)}`)
-      .join("\n");
-    const enderecoFmt = [
-      [addr.firstName, addr.lastName].filter(Boolean).join(" "),
-      [addr.address1, addr.address2].filter(Boolean).join(", "),
-      `${addr.city ?? ""}, ${addr.state ?? ""} ${addr.zipCode ?? ""}`.trim(),
-      addr.country ?? "US",
-      addr.phone ? `Tel: ${addr.phone}` : "",
-    ].filter(Boolean).join("\n");
-
-    const cjBloco = cj.ok
-      ? `✅ PEDIDO JÁ CRIADO NO CJ (rascunho, não pago)\nCJ Order ID: ${cj.supplierOrderId}\n\n➡️ Só falta PAGAR no painel do CJ para despachar:\nhttps://cjdropshipping.com/myCJ.html#/order/list`
-      : `⚠️ AÇÃO MANUAL NECESSÁRIA — não deu para criar no CJ automaticamente\nMotivo: ${cj.reason}\n\n➡️ Faça o pedido manualmente:\nhttps://cjdropshipping.com/myCJ.html#/order/list`;
-
-    await resend.emails.send({
-      from: "ShopDirectUSA <onboarding@resend.dev>",
-      to: "thiagao.rodriguesss@gmail.com",
-      subject: `💰 Nova venda! ${order.orderNumber} — $${order.total.toFixed(2)}`,
-      text: `Nova venda no ShopDirectUSA!\n\nPedido: ${order.orderNumber}\nValor: $${order.total.toFixed(2)}\nCliente: ${order.customerName} (${order.customerEmail})\n\nProdutos:\n${itemsList}\n\nEndereço de entrega:\n${enderecoFmt}\n\n${cjBloco}\n\nPainel da loja: https://www.shopdirectusa.com/admin/orders`,
-    });
-  }
+function defaultDeps(): PaymentDeps {
+  return {
+    loadOrder: (id) => prisma.order.findUnique({ where: { id }, include: { items: true } }),
+    markReview: async (id, paymentIntentId) => {
+      await prisma.order.updateMany({
+        where: { id, paymentStatus: { not: "paid" } },
+        data: { paymentStatus: "review", paymentIntentId },
+      });
+    },
+    claimPaid: async (id, paymentIntentId) => {
+      const claimed = await prisma.order.updateMany({
+        where: { id, paymentStatus: { not: "paid" } },
+        data: { paymentStatus: "paid", paymentIntentId, status: "processing" },
+      });
+      return claimed.count;
+    },
+    fulfill: (orderId) => fulfillAndSave(orderId),
+    notify: (order, outcome) => notifyOwner(order, outcome),
+    recordIssue: (orderId, message) => recordFulfillmentIssue(orderId, message),
+  };
 }
 
-function loadOrder(id: string) {
-  return prisma.order.findUnique({ where: { id }, include: { items: true } });
-}
-
-export async function finalizePaidOrder(pi: PaymentIntentLike): Promise<FinalizeResult> {
+export async function finalizePaidOrder(pi: PaymentIntentLike, deps: PaymentDeps = defaultDeps()): Promise<FinalizeResult> {
   const orderId = pi.metadata?.orderId;
   if (!orderId) return { ok: false, reason: "PaymentIntent has no orderId" };
 
-  const order = await loadOrder(orderId);
+  const order = await deps.loadOrder(orderId);
   if (!order) return { ok: false, reason: "order not found" };
 
   if (order.paymentIntentId && order.paymentIntentId !== pi.id) {
@@ -151,31 +143,29 @@ export async function finalizePaidOrder(pi: PaymentIntentLike): Promise<Finalize
   const expected = expectedCents(order);
   const received = pi.amount_received ?? 0;
   if (pi.currency?.toLowerCase() !== "usd" || received !== expected) {
-    // Flag for manual review; never mark paid / never send to CJ.
-    await prisma.order.updateMany({
-      where: { id: order.id, paymentStatus: { not: "paid" } },
-      data: { paymentStatus: "review", paymentIntentId: pi.id },
-    });
+    await deps.markReview(order.id, pi.id);
     console.error(`[payments] amount/currency mismatch on ${order.orderNumber}: expected ${expected} usd, got ${received} ${pi.currency}`);
     return { ok: false, reason: "amount or currency mismatch" };
   }
 
-  // Atomic claim: only the first caller (webhook or confirm) flips the order,
-  // so CJ draft + e-mail happen exactly once.
-  const claimed = await prisma.order.updateMany({
-    where: { id: order.id, paymentStatus: { not: "paid" } },
-    data: { paymentStatus: "paid", paymentIntentId: pi.id, status: "processing" },
-  });
-  if (claimed.count === 0) return { ok: true, alreadyPaid: true };
+  const claimed = await deps.claimPaid(order.id, pi.id);
+  if (claimed === 0) return { ok: true, alreadyPaid: true };
 
-  const paid = await loadOrder(order.id);
-  if (paid) {
-    const cj = await criarRascunhoCJ(paid);
+  try {
+    const outcome = await deps.fulfill(order.id);
+    if (outcome.error?.includes(IN_PROGRESS)) return { ok: true, alreadyPaid: true };
     try {
-      await notifyOwner(paid, cj);
+      await deps.notify(order, outcome);
     } catch (err) {
-      console.error("[payments] owner e-mail failed", err);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[payments] owner e-mail failed", message);
+      await deps.recordIssue(order.id, message);
     }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[payments] fulfillment failed", message);
+    await deps.recordIssue(order.id, message);
   }
+
   return { ok: true, alreadyPaid: false };
 }

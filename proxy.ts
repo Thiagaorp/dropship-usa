@@ -21,6 +21,7 @@ const PUBLIC_API: { method: string; pattern: RegExp }[] = [
   { method: "POST", pattern: /^\/api\/stripe\/payment-intent$/ },     // amount computed from DB order
   { method: "POST", pattern: /^\/api\/stripe\/confirm$/ },            // server-side PaymentIntent retrieve
   { method: "POST", pattern: /^\/api\/stripe\/webhook$/ },            // Stripe signature verified in handler
+  { method: "GET", pattern: /^\/api\/cron\/cj-sync$/ },               // Vercel cron; CRON_SECRET checked in the handler
   { method: "GET", pattern: /^\/api\/google-feed$/ },                 // Merchant Center feed
   { method: "POST", pattern: /^\/api\/admin\/login$/ },
   { method: "POST", pattern: /^\/api\/admin\/logout$/ },

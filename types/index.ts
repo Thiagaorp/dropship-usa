@@ -13,6 +13,9 @@ export interface Product {
   supplier: string;
   supplierUrl: string | null;
   supplierId: string | null;
+  defaultVariantVid?: string | null;
+  defaultVariantName?: string | null;
+  warehouse?: string | null;
   active: boolean;
   featured: boolean;
   createdAt: string;
@@ -55,7 +58,7 @@ export interface Order {
   id: string;
   orderNumber: string;
   status: "pending" | "processing" | "shipped" | "delivered" | "cancelled";
-  paymentStatus: "pending" | "paid" | "failed" | "refunded";
+  paymentStatus: "pending" | "paid" | "failed" | "refunded" | "review";
   paymentIntentId: string | null;
   subtotal: number;
   shipping: number;
@@ -71,6 +74,12 @@ export interface Order {
   supplierOrdered: boolean;
   supplierOrderId: string | null;
   supplierStatus: string | null;
+  supplierOrders: string | null;
+  supplierWarehouse: string | null;
+  cjPaid: boolean;
+  fulfillmentError: string | null;
+  fulfillmentLog: string | null;
+  trackingNotifiedAt: string | null;
   trackingNumber: string | null;
   createdAt: string;
   updatedAt: string;
@@ -85,6 +94,8 @@ export interface OrderItem {
   price: number;
   title: string;
   image: string | null;
+  variantVid?: string | null;
+  variantName?: string | null;
 }
 
 export interface Category {

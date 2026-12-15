@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getReviewStats } from "@/lib/reviews";
 import { requireAdmin } from "@/lib/admin-auth";
+import { invalidarCatalogo } from "@/lib/cached";
+import { productAdminWhere } from "@/lib/product-query";
 
 export const dynamic = "force-dynamic";
 
@@ -12,19 +14,18 @@ export async function GET(req: NextRequest) {
   const category = searchParams.get("category");
   const featured = searchParams.get("featured") === "true";
   const search = searchParams.get("search");
-  const limit = parseInt(searchParams.get("limit") ?? "20");
-  const page = parseInt(searchParams.get("page") ?? "1");
+  const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") ?? "20") || 20));
+  const page = Math.max(1, parseInt(searchParams.get("page") ?? "1") || 1);
   const skip = (page - 1) * limit;
 
-  const where: Record<string, unknown> = { active: true };
-  if (category) where.category = category;
+  // status omitted → active only (dashboard "Active Products").
+  // status=all|inactive is how the admin lists the rest of the catalog.
+  const where = productAdminWhere({
+    search,
+    status: searchParams.get("status"),
+    category,
+  });
   if (featured) where.featured = true;
-  if (search) {
-    where.OR = [
-      { title: { contains: search } },
-      { description: { contains: search } },
-    ];
-  }
 
   const [rawProducts, total] = await Promise.all([
     prisma.product.findMany({
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
     reviewCount: stats[p.id]?.reviewCount ?? 0,
   }));
 
-  return NextResponse.json({ products, total, page, limit });
+  return NextResponse.json({ products, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
 }
 
 export async function POST(req: NextRequest) {
@@ -80,6 +81,8 @@ export async function POST(req: NextRequest) {
       featured: featured ?? false,
     },
   });
+
+  await invalidarCatalogo();
 
   return NextResponse.json({
     product: {

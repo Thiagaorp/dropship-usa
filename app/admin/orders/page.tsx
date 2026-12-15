@@ -8,6 +8,37 @@ import toast from "react-hot-toast";
 
 const CJ_PANEL = "https://cjdropshipping.com/myCJ.html#/order/list";
 
+type CjRecord = {
+  orderId?: string;
+  warehouse?: string;
+  flaggedChina?: boolean;
+  chinaReason?: string | null;
+  paid?: boolean;
+  payUrl?: string | null;
+  status?: string;
+  payError?: string | null;
+};
+
+type ChoiceState = {
+  orderId: string;
+  items: { itemId: string; title: string; options: { vid: string; name: string }[]; vid: string }[];
+};
+
+function cjRecords(order: Order): CjRecord[] {
+  if (!order.supplierOrders) return [];
+  try {
+    const data = JSON.parse(order.supplierOrders);
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function cjLink(orderId: string, payUrl?: string | null) {
+  if (payUrl && payUrl.startsWith("https://")) return payUrl;
+  return `https://cjdropshipping.com/myCJ.html#/orderDetail?orderId=${encodeURIComponent(orderId)}`;
+}
+
 const STATUS_OPTIONS = ["pending", "processing", "shipped", "delivered", "cancelled"];
 
 const statusConfig: Record<string, { color: string; icon: React.ReactNode }> = {
@@ -25,6 +56,8 @@ export default function AdminOrdersPage() {
   const [selected, setSelected] = useState<Order | null>(null);
   const [tracking, setTracking] = useState("");
   const [busyCJ, setBusyCJ] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [choice, setChoice] = useState<ChoiceState | null>(null);
 
   useEffect(() => { loadOrders(); }, [filter]);
 
@@ -58,28 +91,51 @@ export default function AdminOrdersPage() {
     loadOrders();
   }
 
-  // Creates the order in CJ as an unpaid draft — payment stays manual in the CJ panel.
-  async function sendToCJ(id: string) {
+  async function sendToCJ(id: string, pins?: { itemId: string; vid: string; name?: string }[]) {
     setBusyCJ(id);
     try {
-      const res = await fetch(`/api/orders/${id}/cj`, { method: "POST" });
+      const res = await fetch(`/api/orders/${id}/cj`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pins: pins ?? [] }),
+      });
       const data = await res.json();
       if (res.ok) {
-        toast.success("Rascunho criado no CJ — pague no painel do CJ para despachar");
+        const china = (data.chinaFallback ?? []).map((row: { title: string }) => row.title).join(", ");
+        toast.success(china ? `${data.message} Origem China: ${china}` : (data.message ?? "Pedido enviado ao CJ"));
+        setChoice(null);
         loadOrders();
-      } else if (res.status === 422) {
-        const detalhes = [
-          ...(data.needsChoice ?? []).map((n: { title: string; options: number }) => `${n.title}: ${n.options} variações`),
-          ...(data.missing ?? []),
-        ].join(" · ");
-        toast.error(`Precisa de pedido manual — ${detalhes || data.hint}`, { duration: 8000 });
+      } else if (res.status === 422 && Array.isArray(data.needsChoice)) {
+        setChoice({
+          orderId: id,
+          items: data.needsChoice.map((item: { itemId: string; title: string; options: { vid: string; name: string }[] }) => ({
+            ...item,
+            vid: "",
+          })),
+        });
+        toast.error("Escolha a variação (cor/tamanho) e tente de novo", { duration: 6000 });
       } else {
         toast.error(data.error ?? "Falha ao enviar para o CJ");
+        loadOrders();
       }
     } catch {
       toast.error("Falha ao enviar para o CJ");
     }
     setBusyCJ(null);
+  }
+
+  async function syncAll() {
+    setSyncingAll(true);
+    try {
+      const res = await fetch("/api/orders/cj-sync", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) toast.error(data.error ?? "Falha ao sincronizar");
+      else toast.success(`Sincronizados ${data.synced}. E-mails de rastreio: ${data.emailed}. Falhas: ${data.failed}.`);
+      loadOrders();
+    } catch {
+      toast.error("Falha ao sincronizar");
+    }
+    setSyncingAll(false);
   }
 
   // Pulls status and tracking number back from CJ into the shop.
@@ -115,10 +171,17 @@ export default function AdminOrdersPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-2xl font-bold text-gray-900">Orders ({orders.length})</h1>
-        <a href={CJ_PANEL} target="_blank" rel="noopener noreferrer"
-          className="flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline">
-          <Package className="w-4 h-4" /> Abrir painel do CJ para pagar
-        </a>
+        <div className="flex items-center gap-4">
+          <button onClick={syncAll} disabled={syncingAll}
+            className="flex items-center gap-1.5 text-sm font-medium text-gray-700 hover:text-blue-600 disabled:opacity-40">
+            <RefreshCw className={`w-4 h-4 ${syncingAll ? "animate-spin" : ""}`} />
+            {syncingAll ? "Sincronizando..." : "Sincronizar rastreios"}
+          </button>
+          <a href={CJ_PANEL} target="_blank" rel="noopener noreferrer"
+            className="flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline">
+            <Package className="w-4 h-4" /> Abrir painel do CJ para pagar
+          </a>
+        </div>
       </div>
 
       {/* Filter Tabs */}
@@ -166,28 +229,12 @@ export default function AdminOrdersPage() {
                     </select>
                   </td>
                   <td className="px-5 py-3">
-                    {order.supplierOrderId ? (
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 whitespace-nowrap">
-                          {order.supplierStatus === "draft" ? "Rascunho — pagar no CJ" : order.supplierStatus ?? "no CJ"}
-                        </span>
-                        <button onClick={() => syncCJ(order.id)} disabled={busyCJ === order.id}
-                          className="text-gray-400 hover:text-blue-600 transition-colors disabled:opacity-40"
-                          aria-label="Sincronizar com o CJ" title="Buscar status e rastreio no CJ">
-                          <RefreshCw className={`w-3.5 h-3.5 ${busyCJ === order.id ? "animate-spin" : ""}`} />
-                        </button>
-                      </div>
-                    ) : order.paymentStatus === "paid" && order.paymentIntentId ? (
-                      <button onClick={() => sendToCJ(order.id)} disabled={busyCJ === order.id}
-                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50">
-                        <Send className="w-3 h-3" />
-                        {busyCJ === order.id ? "Enviando..." : "Enviar ao CJ"}
-                      </button>
-                    ) : order.paymentStatus === "paid" ? (
-                      <span className="text-xs text-red-500" title="Marcado pago mas sem pagamento real do Stripe">⚠ sem pgto real</span>
-                    ) : (
-                      <span className="text-xs text-gray-300">aguardando pgto</span>
-                    )}
+                    <SupplierCell
+                      order={order}
+                      busy={busyCJ === order.id}
+                      onSend={() => sendToCJ(order.id)}
+                      onSync={() => syncCJ(order.id)}
+                    />
                   </td>
                   <td className="px-5 py-3 text-gray-400 text-xs">
                     {new Date(order.createdAt).toLocaleDateString("en-US")}
@@ -212,6 +259,50 @@ export default function AdminOrdersPage() {
         </table>
       </div>
 
+      {choice && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4">
+            <h2 className="text-lg font-bold text-gray-900">Escolher variação no CJ</h2>
+            <p className="text-sm text-gray-500">O pedido não foi criado. Escolha a cor/tamanho de cada item e tente de novo.</p>
+            {choice.items.map((item, index) => (
+              <label key={item.itemId} className="block text-sm">
+                <span className="font-medium text-gray-800">{item.title}</span>
+                <select value={item.vid}
+                  onChange={(e) => {
+                    const vid = e.target.value;
+                    setChoice((current) => current && ({
+                      ...current,
+                      items: current.items.map((row, i) => i === index ? { ...row, vid } : row),
+                    }));
+                  }}
+                  className="mt-1 w-full border border-gray-200 rounded-xl px-3 py-2">
+                  <option value="">Selecione</option>
+                  {item.options.map((option) => (
+                    <option key={option.vid} value={option.vid}>{option.name}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <div className="flex gap-3">
+              <button onClick={() => setChoice(null)}
+                className="flex-1 border border-gray-200 text-gray-600 py-2.5 rounded-xl font-semibold">
+                Cancelar
+              </button>
+              <button
+                disabled={choice.items.some((item) => !item.vid) || busyCJ === choice.orderId}
+                onClick={() => sendToCJ(choice.orderId, choice.items.map((item) => ({
+                  itemId: item.itemId,
+                  vid: item.vid,
+                  name: item.options.find((option) => option.vid === item.vid)?.name,
+                })))}
+                className="flex-1 bg-blue-600 text-white py-2.5 rounded-xl font-semibold disabled:opacity-40">
+                Enviar ao CJ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tracking Modal */}
       {selected && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -235,6 +326,81 @@ export default function AdminOrdersPage() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+function SupplierCell({
+  order, busy, onSend, onSync,
+}: {
+  order: Order;
+  busy: boolean;
+  onSend: () => void;
+  onSync: () => void;
+}) {
+  const records = cjRecords(order);
+  const china = records.filter((record) => record.flaggedChina);
+  if (!order.supplierOrderId) {
+    if (order.paymentStatus === "paid" && order.paymentIntentId) {
+      return (
+        <div className="space-y-1">
+          <button onClick={onSend} disabled={busy}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50">
+            <Send className="w-3 h-3" />
+            {busy ? "Enviando..." : order.fulfillmentError ? "Tentar de novo" : "Enviar ao CJ"}
+          </button>
+          {order.fulfillmentError && (
+            <p className="text-[11px] text-red-600 max-w-[220px]" title={order.fulfillmentError}>{order.fulfillmentError}</p>
+          )}
+        </div>
+      );
+    }
+    if (order.paymentStatus === "paid") {
+      return <span className="text-xs text-red-500" title="Marcado pago mas sem pagamento real do Stripe">sem pgto real</span>;
+    }
+    return <span className="text-xs text-gray-300">aguardando pgto</span>;
+  }
+
+  const label = order.cjPaid
+    ? (order.supplierStatus ?? "pago no CJ")
+    : order.supplierStatus === "draft" || !order.supplierStatus
+      ? "Aguardando pagamento"
+      : order.supplierStatus;
+
+  return (
+    <div className="space-y-1 max-w-[240px]">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700">
+          {label}
+        </span>
+        {order.supplierWarehouse === "US" && <span className="text-[11px] font-semibold text-green-700">EUA</span>}
+        {order.supplierWarehouse === "CN" && <span className="text-[11px] font-semibold text-amber-700">China</span>}
+        {order.supplierWarehouse === "MIXED" && <span className="text-[11px] font-semibold text-amber-700">EUA + China</span>}
+        <button onClick={onSync} disabled={busy}
+          className="text-gray-400 hover:text-blue-600 transition-colors disabled:opacity-40"
+          aria-label="Sincronizar com o CJ" title="Buscar status e rastreio no CJ">
+          <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
+        </button>
+        {order.fulfillmentError && (
+          <button onClick={onSend} disabled={busy} className="text-[11px] font-semibold text-blue-600 hover:underline disabled:opacity-40">
+            Tentar de novo
+          </button>
+        )}
+      </div>
+      {records.filter((record) => record.orderId).map((record) => (
+        <a key={record.orderId} href={cjLink(record.orderId!, record.payUrl)} target="_blank" rel="noopener noreferrer"
+          className="block text-[11px] text-blue-600 hover:underline">
+          Pagar {record.orderId}{record.paid ? " (pago)" : ""}
+        </a>
+      ))}
+      {china.length > 0 && (
+        <p className="text-[11px] text-amber-700">
+          China (sem estoque EUA): {china.map((record) => record.chinaReason).filter(Boolean)[0] ?? "fallback"}
+        </p>
+      )}
+      {order.fulfillmentError && (
+        <p className="text-[11px] text-red-600" title={order.fulfillmentError}>{order.fulfillmentError}</p>
       )}
     </div>
   );

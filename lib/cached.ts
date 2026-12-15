@@ -23,7 +23,7 @@
  * made the home and /products return 500 on every cached request (found
  * 2026-09-24).
  */
-import { unstable_cache, updateTag } from "next/cache";
+import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { prisma } from "@/lib/db";
 
 /** 1 hora. Catálogo estável não precisa de menos. */
@@ -113,13 +113,28 @@ export const buscarEstatisticasAvaliacao = unstable_cache(
 );
 
 /**
- * Fura o cache do catálogo imediatamente (usar após criar/editar produto).
+ * Fura o cache do catálogo imediatamente (criar, editar, importar, bulk).
  *
- * Usa `updateTag` e não `revalidateTag` porque no Next 16 o `revalidateTag`
- * passou a exigir um segundo argumento de perfil de cache. O `updateTag`
- * mantém a assinatura de um argumento — mas só funciona **dentro de uma
- * Server Action**. Chamado de outro lugar, ele lança em runtime.
+ * `updateTag` só funciona dentro de Server Action. Estas mutações passam por
+ * Route Handlers, então o Next 16 pede `revalidateTag(tag, { expire: 0 })`:
+ * a próxima leitura não reaproveita o cache de 1 hora. `revalidatePath`
+ * também derruba o HTML da home (ISR de 1h). Sitemap e feeds leem o banco
+ * em toda requisição; o path é invalidado mesmo assim.
+ *
+ * Nunca lança — a gravação do produto já aconteceu e um erro de cache não
+ * pode virar 500 nem um retry que duplica o produto.
  */
 export async function invalidarCatalogo() {
-  updateTag(TAG_CATALOGO);
+  try {
+    revalidateTag(TAG_CATALOGO, { expire: 0 });
+  } catch (err) {
+    console.error("[catalogo] revalidateTag falhou", err);
+  }
+  for (const path of ["/", "/products", "/sitemap.xml", "/feed.xml"]) {
+    try {
+      revalidatePath(path);
+    } catch (err) {
+      console.error("[catalogo] revalidatePath falhou", path, err);
+    }
+  }
 }

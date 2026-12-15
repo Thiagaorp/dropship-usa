@@ -4,6 +4,21 @@
   "functions": {
     "app/api/**/*.ts": {
       "maxDuration": 30
+    },
+    "app/api/cron/cj-sync/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/orders/cj-sync/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/suppliers/cj/route.ts": {
+      "maxDuration": 60
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/cj-sync",
+      "schedule": "0 15 * * *"
+    }
+  ]
 }

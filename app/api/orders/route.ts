@@ -55,13 +55,22 @@ export async function POST(req: NextRequest) {
   const dbProducts = await prisma.product.findMany({
     where: { id: { in: productIds }, active: true },
   });
-  const priceById = new Map(dbProducts.map((p) => [p.id, p.price]));
-
+  const productById = new Map(dbProducts.map((p) => [p.id, p]));
   const pricedItems = items.map((i: { productId: string; quantity: number; title: string; image?: string }) => {
-    const realPrice = priceById.get(i.productId);
-    if (realPrice == null) throw new Error(`Invalid product: ${i.productId}`);
+    const product = productById.get(i.productId);
+    if (!product) throw new Error(`Invalid product: ${i.productId}`);
     const qty = Math.max(1, Math.min(99, Math.floor(Number(i.quantity) || 1)));
-    return { productId: i.productId, quantity: qty, price: realPrice, title: i.title, image: i.image };
+    return {
+      productId: i.productId,
+      quantity: qty,
+      price: product.price,
+      title: i.title,
+      image: i.image,
+      // Freeze the CJ variant at purchase time. Fulfillment still resolves it
+      // live when this is null (older products, or a title that names one variant).
+      variantVid: product.defaultVariantVid,
+      variantName: product.defaultVariantName,
+    };
   });
 
   const subtotal = Math.round(pricedItems.reduce((s: number, i: { price: number; quantity: number }) => s + i.price * i.quantity, 0) * 100) / 100;

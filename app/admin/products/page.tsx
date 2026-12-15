@@ -6,10 +6,25 @@ import { formatPrice } from "@/lib/utils";
 import { Plus, Pencil, Trash2, ToggleLeft, ToggleRight, Search } from "lucide-react";
 import toast from "react-hot-toast";
 
+type StatusFilter = "all" | "active" | "inactive";
+type Selection =
+  | { mode: "ids"; ids: Set<string> }
+  | { mode: "all_except"; except: Set<string> };
+
+const emptySelection = (): Selection => ({ mode: "ids", ids: new Set() });
+const PAGE_SIZE = 40;
+
 export default function AdminProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [total, setTotal] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [selection, setSelection] = useState<Selection>(emptySelection);
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [showForm, setShowForm] = useState(false);
   const [editProduct, setEditProduct] = useState<Product | null>(null);
 
@@ -19,13 +34,110 @@ export default function AdminProductsPage() {
     stock: "100", featured: false, active: true,
   });
 
-  useEffect(() => { loadProducts(); }, []);
+  useEffect(() => {
+    let cancel = false;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      const params = new URLSearchParams({ status, page: String(page), limit: String(PAGE_SIZE) });
+      if (search.trim()) params.set("search", search.trim());
+      const res = await fetch(`/api/products?${params}`);
+      const data = await res.json();
+      if (cancel) return;
+      setProducts(data.products ?? []);
+      setTotal(data.total ?? 0);
+      setPages(data.pages ?? 1);
+      setLoading(false);
+    }, 250);
+    return () => {
+      cancel = true;
+      clearTimeout(timer);
+    };
+  }, [search, status, page, refresh]);
 
-  async function loadProducts() {
-    const res = await fetch("/api/products?limit=100");
+  function changeSearch(value: string) {
+    setSearch(value);
+    setPage(1);
+    setSelection(emptySelection());
+  }
+
+  function changeStatus(value: StatusFilter) {
+    setStatus(value);
+    setPage(1);
+    setSelection(emptySelection());
+  }
+
+  function reload() {
+    setRefresh((n) => n + 1);
+  }
+
+  function isChecked(id: string) {
+    if (selection.mode === "all_except") return !selection.except.has(id);
+    return selection.ids.has(id);
+  }
+
+  function toggle(id: string) {
+    setSelection((prev) => {
+      if (prev.mode === "all_except") {
+        const except = new Set(prev.except);
+        if (except.has(id)) except.delete(id);
+        else except.add(id);
+        return { mode: "all_except", except };
+      }
+      const ids = new Set(prev.ids);
+      if (ids.has(id)) ids.delete(id);
+      else ids.add(id);
+      return { mode: "ids", ids };
+    });
+  }
+
+  function togglePage() {
+    const pageIds = products.map((p) => p.id);
+    const allOn = pageIds.length > 0 && pageIds.every((id) => isChecked(id));
+    setSelection((prev) => {
+      if (prev.mode === "all_except") {
+        const except = new Set(prev.except);
+        for (const id of pageIds) {
+          if (allOn) except.add(id);
+          else except.delete(id);
+        }
+        return { mode: "all_except", except };
+      }
+      const ids = new Set(prev.ids);
+      for (const id of pageIds) {
+        if (allOn) ids.delete(id);
+        else ids.add(id);
+      }
+      return { mode: "ids", ids };
+    });
+  }
+
+  const selectedCount = selection.mode === "ids"
+    ? selection.ids.size
+    : Math.max(0, total - selection.except.size);
+
+  async function bulk(action: "activate" | "deactivate") {
+    if (selectedCount === 0) return;
+    const verb = action === "deactivate" ? "Deactivate" : "Activate";
+    if (!confirm(`${verb} ${selectedCount} product(s)? Nothing is deleted.`)) return;
+    setBusy(true);
+    const body = selection.mode === "ids"
+      ? { action, mode: "ids", ids: [...selection.ids] }
+      : { action, mode: "all_except", exceptIds: [...selection.except], search, status };
+    const res = await fetch("/api/products/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
     const data = await res.json();
-    setProducts(data.products ?? []);
-    setLoading(false);
+    setBusy(false);
+    if (!res.ok) {
+      toast.error(data.error ?? "Bulk update failed");
+      return;
+    }
+    toast.success(`${data.updated} product(s) updated`);
+    setSelection(emptySelection());
+    setPage(1);
+    reload();
   }
 
   function openCreate() {
@@ -67,7 +179,8 @@ export default function AdminProductsPage() {
     if (res.ok) {
       toast.success(editProduct ? "Product updated!" : "Product created!");
       setShowForm(false);
-      loadProducts();
+      setPage(1);
+      reload();
     } else {
       toast.error("Failed to save product");
     }
@@ -77,7 +190,7 @@ export default function AdminProductsPage() {
     if (!confirm("Delete this product?")) return;
     await fetch(`/api/products/${id}`, { method: "DELETE" });
     toast.success("Product deleted");
-    loadProducts();
+    reload();
   }
 
   async function toggleActive(p: Product) {
@@ -86,37 +199,75 @@ export default function AdminProductsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active: !p.active }),
     });
-    loadProducts();
+    reload();
   }
 
-  const filtered = products.filter((p) =>
-    p.title.toLowerCase().includes(search.toLowerCase()) ||
-    p.category.toLowerCase().includes(search.toLowerCase())
-  );
-
   const categories = ["Electronics", "Fashion", "Home", "Sports", "Beauty", "Toys", "Other"];
+  const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(total, page * PAGE_SIZE);
+  const pageIds = products.map((p) => p.id);
+  const allPageChecked = pageIds.length > 0 && pageIds.every((id) => isChecked(id));
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Products ({products.length})</h1>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Products ({total})</h1>
+          <p className="text-sm text-gray-500 mt-1">Deactivate hides a product from the store. Products are never deleted in bulk.</p>
+        </div>
         <button onClick={openCreate}
           className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-sm font-semibold transition-colors">
           <Plus className="w-4 h-4" /> Add Product
         </button>
       </div>
 
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-        <input value={search} onChange={(e) => setSearch(e.target.value)}
-          className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-blue-500"
-          placeholder="Search products..." />
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <input value={search} onChange={(e) => changeSearch(e.target.value)}
+            className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-blue-500"
+            placeholder="Search title, SKU, or CJ id..." />
+        </div>
+        <div className="flex gap-2">
+          {(["all", "active", "inactive"] as const).map((value) => (
+            <button key={value} onClick={() => changeStatus(value)}
+              className={`px-4 py-2 rounded-full text-sm font-medium capitalize ${status === value ? "bg-blue-600 text-white" : "bg-white border border-gray-200 text-gray-600"}`}>
+              {value}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button onClick={() => setSelection({ mode: "all_except", except: new Set() })}
+          className="px-3 py-1.5 rounded-lg text-sm font-medium border border-gray-200 bg-white hover:border-blue-400">
+          Select all {total} matching
+        </button>
+        <button onClick={() => setSelection(emptySelection())}
+          className="px-3 py-1.5 rounded-lg text-sm font-medium border border-gray-200 bg-white hover:border-blue-400">
+          Clear
+        </button>
+        <span className="text-sm text-gray-500">{selectedCount} selected</span>
+        <button disabled={busy || selectedCount === 0} onClick={() => bulk("activate")}
+          className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-green-600 text-white disabled:opacity-40">
+          Activate
+        </button>
+        <button disabled={busy || selectedCount === 0} onClick={() => bulk("deactivate")}
+          className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-gray-800 text-white disabled:opacity-40">
+          Deactivate
+        </button>
+        {selection.mode === "all_except" && (
+          <span className="text-xs text-blue-700">All matching products are selected, except {selection.except.size} unchecked.</span>
+        )}
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
         <table className="w-full text-sm">
           <thead className="bg-gray-50">
             <tr>
+              <th className="px-3 py-3">
+                <input type="checkbox" checked={allPageChecked} onChange={togglePage} aria-label="Select this page" />
+              </th>
               {["Product", "Category", "Price", "Stock", "Status", "Actions"].map((h) => (
                 <th key={h} className="text-left px-5 py-3 text-xs font-semibold text-gray-500 uppercase">{h}</th>
               ))}
@@ -124,17 +275,24 @@ export default function AdminProductsPage() {
           </thead>
           <tbody className="divide-y divide-gray-50">
             {loading ? (
-              <tr><td colSpan={6} className="text-center py-10 text-gray-400">Loading...</td></tr>
-            ) : filtered.length === 0 ? (
-              <tr><td colSpan={6} className="text-center py-10 text-gray-400">No products</td></tr>
-            ) : filtered.map((p) => (
-              <tr key={p.id} className="hover:bg-gray-50 transition-colors">
+              <tr><td colSpan={7} className="text-center py-10 text-gray-400">Loading...</td></tr>
+            ) : products.length === 0 ? (
+              <tr><td colSpan={7} className="text-center py-10 text-gray-400">No products</td></tr>
+            ) : products.map((p) => (
+              <tr key={p.id} className={`hover:bg-gray-50 transition-colors ${p.active ? "" : "opacity-60"}`}>
+                <td className="px-3 py-3">
+                  <input type="checkbox" checked={isChecked(p.id)} onChange={() => toggle(p.id)} aria-label={`Select ${p.title}`} />
+                </td>
                 <td className="px-5 py-3">
                   <div className="flex items-center gap-3">
                     {p.images[0] && <img src={p.images[0]} alt="" className="w-10 h-10 object-cover rounded-lg" />}
                     <div>
                       <p className="font-medium text-gray-900 line-clamp-1">{p.title}</p>
-                      <p className="text-xs text-gray-400 capitalize">{p.supplier}</p>
+                      <p className="text-xs text-gray-400 capitalize">
+                        {p.supplier}
+                        {p.warehouse === "US" ? " · US warehouse" : p.warehouse === "CN" ? " · China" : ""}
+                        {p.defaultVariantName ? ` · ${p.defaultVariantName}` : ""}
+                      </p>
                     </div>
                   </div>
                 </td>
@@ -153,10 +311,10 @@ export default function AdminProductsPage() {
                 </td>
                 <td className="px-5 py-3">
                   <div className="flex items-center gap-2">
-                    <button onClick={() => openEdit(p)} className="p-1.5 hover:bg-blue-50 rounded-lg text-blue-600 transition-colors">
+                    <button onClick={() => openEdit(p)} className="p-1.5 hover:bg-blue-50 rounded-lg text-blue-600 transition-colors" aria-label={`Edit ${p.title}`}>
                       <Pencil className="w-4 h-4" />
                     </button>
-                    <button onClick={() => handleDelete(p.id)} className="p-1.5 hover:bg-red-50 rounded-lg text-red-500 transition-colors">
+                    <button onClick={() => handleDelete(p.id)} className="p-1.5 hover:bg-red-50 rounded-lg text-red-500 transition-colors" aria-label={`Delete ${p.title}`}>
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -167,7 +325,17 @@ export default function AdminProductsPage() {
         </table>
       </div>
 
-      {/* Modal */}
+      <div className="flex items-center justify-between text-sm text-gray-500">
+        <span>{from}–{to} of {total}</span>
+        <div className="flex gap-2">
+          <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white disabled:opacity-40">Previous</button>
+          <span className="px-2 py-1.5">Page {page} of {pages}</span>
+          <button disabled={page >= pages} onClick={() => setPage((p) => p + 1)}
+            className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white disabled:opacity-40">Next</button>
+        </div>
+      </div>
+
       {showForm && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6">
