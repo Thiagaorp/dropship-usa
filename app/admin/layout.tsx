@@ -21,6 +21,14 @@ const navItems = [
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
+  // The login page is the only admin page reachable without a session.
+  if (pathname === "/admin/login") return <>{children}</>;
+
+  async function logout() {
+    await fetch("/api/admin/logout", { method: "POST" }).catch(() => {});
+    window.location.href = "/admin/login";
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 flex">
       {/* Sidebar */}
@@ -48,6 +56,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm hover:bg-gray-800 transition-colors">
             <LogOut className="w-4 h-4" /> View Store
           </Link>
+          <button onClick={logout}
+            className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm hover:bg-gray-800 transition-colors">
+            <LogOut className="w-4 h-4" /> Log out
+          </button>
         </div>
       </aside>
 

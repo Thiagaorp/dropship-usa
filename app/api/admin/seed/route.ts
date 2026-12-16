@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { requireAdmin } from "@/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
 
 // One-time seed endpoint — protect with secret token
 // Accepts both GET (browser) and POST (curl/scripts)
 async function handleSeed(req: NextRequest) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const token = new URL(req.url).searchParams.get("token");
-  const secret = process.env.SEED_SECRET || "seed123";
-  if (token !== secret) {
+  const secret = process.env.SEED_SECRET;
+  if (!secret || token !== secret) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

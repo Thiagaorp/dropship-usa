@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { requireAdmin } from "@/lib/admin-auth";
+import { invalidarCatalogo } from "@/lib/cached";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const body = await req.json();
   const {
     supplierId, title, supplierPrice, suggestedPrice,
@@ -30,6 +34,8 @@ export async function POST(req: NextRequest) {
       featured: false,
     },
   });
+
+  await invalidarCatalogo();
 
   return NextResponse.json({
     product: {

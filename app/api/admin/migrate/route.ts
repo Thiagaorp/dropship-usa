@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { requireAdmin } from "@/lib/admin-auth";
+import { ADDITIVE_SQL } from "@/lib/schema-sql";
 
 export const dynamic = "force-dynamic";
 
@@ -9,9 +11,12 @@ export const dynamic = "force-dynamic";
 const STATEMENTS = [
   `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "supplierOrderId" TEXT`,
   `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "supplierStatus" TEXT`,
+  ...ADDITIVE_SQL,
 ];
 
 async function handleMigrate(req: NextRequest) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const token = new URL(req.url).searchParams.get("token");
   const secrets = [process.env.MIGRATE_SECRET, process.env.SEED_SECRET].filter(Boolean);
   if (!token || !secrets.includes(token)) {

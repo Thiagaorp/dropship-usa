@@ -18,10 +18,15 @@ model Product {
   stock         Int         @default(100)
   sku           String?
   weight        Float?
-  supplier      String      @default("aliexpress")
-  supplierUrl   String?
-  supplierId    String?
-  active        Boolean     @default(true)
+  supplier           String   @default("aliexpress")
+  supplierUrl        String?
+  supplierId         String?
+  // CJ variant to order for this listing. Set on import; copied onto the order line.
+  defaultVariantVid  String?
+  defaultVariantName String?
+  // "US" or "CN" — ship-from chosen at import. Null on older products.
+  warehouse          String?
+  active             Boolean  @default(true)
   featured      Boolean     @default(false)
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -58,11 +63,24 @@ model Order {
   customerPhone   String?
   shippingAddress String
   notes           String?
-  supplierOrdered Boolean     @default(false)
-  supplierOrderId String?
-  supplierStatus  String?
-  trackingNumber  String?
-  createdAt       DateTime    @default(now())
+  supplierOrdered    Boolean   @default(false)
+  supplierOrderId    String?
+  supplierStatus     String?
+  // JSON array of CJ orders (one per warehouse when a cart splits US/CN).
+  supplierOrders     String?
+  // "US", "CN", or "MIXED".
+  supplierWarehouse  String?
+  cjPaid             Boolean   @default(false)
+  // Last CJ or e-mail failure shown in the admin. Null when the last attempt was clean.
+  fulfillmentError   String?
+  // JSON array of { at, level, code, message }. Capped in application code.
+  fulfillmentLog     String?
+  // Set only after the customer tracking e-mail is accepted by Resend.
+  trackingNotifiedAt DateTime?
+  // Short-lived lock so webhook + retry cannot create two CJ orders.
+  fulfillmentLock    DateTime?
+  trackingNumber     String?
+  createdAt          DateTime  @default(now())
   updatedAt       DateTime    @updatedAt
   items           OrderItem[]
 }
@@ -73,9 +91,12 @@ model OrderItem {
   productId String
   quantity  Int
   price     Float
-  title     String
-  image     String?
-  order     Order   @relation(fields: [orderId], references: [id])
+  title       String
+  image       String?
+  // CJ variant captured at checkout (or pinned on retry). Null on older lines.
+  variantVid  String?
+  variantName String?
+  order       Order   @relation(fields: [orderId], references: [id])
   product   Product @relation(fields: [productId], references: [id])
 }
 

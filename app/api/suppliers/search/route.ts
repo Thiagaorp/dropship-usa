@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,8 @@ function getMockProducts(keyword: string) {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const keyword = searchParams.get("keyword") ?? "";
   const page = parseInt(searchParams.get("page") ?? "1");

@@ -69,8 +69,13 @@ export default async function ProductsPage({ searchParams }: Props) {
     () => ({} as Record<string, { rating: number; reviewCount: number }>)
   );
 
-  const products: Product[] = rawProducts.map((p) => ({
-    ...p,
+  const products: Product[] = rawProducts.map((p) => {
+    const { defaultVariantVid, defaultVariantName, warehouse, ...rest } = p;
+    void defaultVariantVid;
+    void defaultVariantName;
+    void warehouse;
+    return {
+    ...rest,
     images: parseJSON<string[]>(p.images, []),
     tags: parseJSON<string[]>(p.tags, []),
     // new Date(): on a cache hit unstable_cache returns dates as ISO strings
@@ -78,7 +83,8 @@ export default async function ProductsPage({ searchParams }: Props) {
     updatedAt: new Date(p.updatedAt).toISOString(),
     rating: stats[p.id]?.rating ?? 0,
     reviewCount: stats[p.id]?.reviewCount ?? 0,
-  }));
+    };
+  });
 
   const totalPages = Math.ceil(total / ITEMS_PER_PAGE);
 

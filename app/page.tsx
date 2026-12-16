@@ -12,10 +12,18 @@ import { ShieldCheck, Truck, RefreshCcw, Headphones, ChevronRight, Zap } from "l
 
 type RawProduct = Awaited<ReturnType<typeof prisma.product.findMany>>[number];
 
+function omitFulfillment(product: RawProduct) {
+  const { defaultVariantVid, defaultVariantName, warehouse, ...rest } = product;
+  void defaultVariantVid;
+  void defaultVariantName;
+  void warehouse;
+  return rest;
+}
+
 async function mapProducts(raw: RawProduct[]): Promise<Product[]> {
   const stats = await buscarEstatisticasAvaliacao(raw.map((p) => p.id));
   return raw.map((p) => ({
-    ...p,
+    ...omitFulfillment(p),
     images: parseJSON<string[]>(p.images, []),
     tags: parseJSON<string[]>(p.tags, []),
     // new Date(): on a cache hit unstable_cache returns dates as ISO strings
